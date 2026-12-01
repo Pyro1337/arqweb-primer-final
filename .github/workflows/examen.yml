@@ -1,0 +1,36 @@
+name: examen
+
+on:
+  push:
+    branches: [Primer-Final-CNA]
+    tags: [examen-final]
+  workflow_dispatch:
+
+jobs:
+  examen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pruebas unitarias y de contrato
+        run: make examen-test
+
+      - name: Pruebas e2e T1-T4 (docker compose, gateway TLS, 3 workers)
+        run: make examen-e2e
+
+      - name: Verificacion por requisito
+        if: always()
+        run: bash examen/verificar.sh
+
+      - name: Publicar resultados-examen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultados-examen
+          path: resultados/
+          if-no-files-found: warn

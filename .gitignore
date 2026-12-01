@@ -5,3 +5,7 @@ __pycache__/
 .env.*
 !.env.example
 cna/deploy/secrets/
+resultados/
+.venv-e2e/
+examen/e2e/certs/
+/Primer_Final_*.pdf
