@@ -13,7 +13,9 @@ from datetime import datetime, timezone
 import redis
 import httpx
 from minio import Minio
-from queue_helpers import IO_TIMEOUT, CLAIM_IDLE_MS, POLL_MS, MAX_ATTEMPTS, StreamQueue
+import socket
+import uuid
+from queue_helpers import IO_TIMEOUT, CLAIM_IDLE_MS, POLL_MS, MAX_ATTEMPTS, CANCEL_POLL_S, StreamQueue
 from token_source import gitea_headers
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://export-redis:6379/0")
@@ -54,15 +56,31 @@ def get_minio_public_client():
     return get_minio_client(public=True)
 
 
+CANCELLED = 2  # valor que devuelven finish/renew cuando el trabajo quedo cancelled
+
+
+def state_log(event, queue, job, **extra):
+    # R5: cada cambio de estado lleva worker_id y job_id
+    jlog(event=event, job_id=job["job_id"], worker_id=queue.consumer, worker=queue.consumer, **extra)
+
+
+def remove_partial(client, object_name):
+    try:
+        client.remove_object(BUCKET, object_name)
+    except Exception:
+        pass
+
+
 def handle_delivery(queue, client, message_id, fields, public_client=None):
     job = queue.begin(message_id, fields)
     if job is None:
         return
-    with lease_heartbeat(queue, message_id, job):
-        jlog(event="export_started", job_id=job["job_id"],
-             worker=queue.consumer, attempts=job.get("attempts", 0))
+    cancel = threading.Event()
+    with lease_heartbeat(queue, message_id, job, cancel):
+        state_log("export_started", queue, job, status="running", attempts=job.get("attempts", 0))
         if job.get("format") != "csv":
             queue.finish(message_id, job, "failed", error="unsupported_format")
+            state_log("export_failed", queue, job, status="failed", error="unsupported_format")
             return
         try:
             headers = gitea_headers(GITEA_TOKEN)
@@ -73,11 +91,15 @@ def handle_delivery(queue, client, message_id, fields, public_client=None):
             if not isinstance(issues, list) or not all(isinstance(item, dict) for item in issues):
                 raise ValueError("upstream shape")
         except Exception:
-            queue.finish(message_id, job, "retry", error="upstream_unavailable")
-            jlog(event="export_retry", job_id=job["job_id"], error="upstream_unavailable")
+            if queue.finish(message_id, job, "retry", error="upstream_unavailable") == CANCELLED:
+                state_log("export_cancelled", queue, job, status="cancelled")
+                return
+            state_log("export_retry", queue, job, status="retry", error="upstream_unavailable")
             return
-        if TEST_DELAY:
-            time.sleep(TEST_DELAY)
+        # la demora de prueba se corta apenas llega la cancelacion
+        if (TEST_DELAY and cancel.wait(TEST_DELAY)) or cancel.is_set():
+            state_log("export_cancelled", queue, job, status="cancelled")
+            return
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(["id", "title", "state", "created_at"])
@@ -90,23 +112,36 @@ def handle_delivery(queue, client, message_id, fields, public_client=None):
             public_client = public_client or get_minio_public_client()
             url = public_client.presigned_get_object(BUCKET, object_name)
         except Exception:
-            queue.finish(message_id, job, "retry", error="storage_unavailable")
-            jlog(event="export_retry", job_id=job["job_id"], error="storage_unavailable")
+            remove_partial(client, object_name)
+            if queue.finish(message_id, job, "retry", error="storage_unavailable") == CANCELLED:
+                state_log("export_cancelled", queue, job, status="cancelled")
+                return
+            state_log("export_retry", queue, job, status="retry", error="storage_unavailable")
             return
-        if queue.finish(message_id, job, "done", download_url=url, object_name=object_name):
-            jlog(event="export_done", job_id=job["job_id"], worker=queue.consumer)
-
-
+        result = queue.finish(message_id, job, "done", download_url=url, object_name=object_name)
+        if result == CANCELLED or (not result and cancel.is_set()):
+            # la cancelacion gano la carrera contra la subida: no debe quedar archivo
+            remove_partial(client, object_name)
+            state_log("export_cancelled", queue, job, status="cancelled")
+        elif result:
+            state_log("export_done", queue, job, status="done")
+        else:
+            remove_partial(client, object_name)
+            state_log("export_lease_lost", queue, job)
 
 
 @contextmanager
-def lease_heartbeat(queue, message_id, job):
+def lease_heartbeat(queue, message_id, job, cancel=None):
     stopped = threading.Event()
-    interval = max(.005, getattr(queue, 'claim_idle_ms', CLAIM_IDLE_MS) / 3000)
+    interval = max(.005, min(getattr(queue, 'claim_idle_ms', CLAIM_IDLE_MS) / 3000, CANCEL_POLL_S))
     def renew():
         while not stopped.wait(interval):
             try:
-                if not queue.renew(message_id, job):
+                result = queue.renew(message_id, job)
+                if result == CANCELLED and cancel is not None:
+                    cancel.set()
+                    return
+                if not result:
                     return
             except Exception:
                 # No unsafe writes on failure; final commit is always fenced.
@@ -122,8 +157,9 @@ def lease_heartbeat(queue, message_id, job):
 
 def run_worker(connection, client, stopped):
     try:
-        queue = StreamQueue(connection)
-        jlog(event="worker_started", consumer=queue.consumer)
+        # worker_id legible (contenedor) + sufijo unico para que un reinicio no herede el nombre
+        queue = StreamQueue(connection, consumer=f"{socket.gethostname()}-{uuid.uuid4().hex[:6]}")
+        jlog(event="worker_started", consumer=queue.consumer, worker_id=queue.consumer)
         while not stopped.is_set():
             try:
                 item = queue.next_delivery()
