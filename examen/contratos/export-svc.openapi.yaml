@@ -1,0 +1,251 @@
+openapi: 3.1.0
+info:
+  title: export-svc
+  version: "2.1.0"
+  description: >
+    Exportacion asincrona de issues de un repositorio de Gitea a CSV. API + cola (Redis Streams,
+    consumer group) + N workers competidores. Version 2.1.0 (Examen final, Variante D): agrega
+    Idempotency-Key en la creacion, cancelacion con DELETE, estados cancelled/retry y el
+    historial de que worker tomo cada trabajo. Compatible hacia atras con 2.0.0: sin la
+    cabecera, POST se comporta igual que antes.
+  contact:
+    name: Ivan Sanchez (Pyro1337)
+
+servers:
+  - url: https://api.equipo01.arqweb.test/v2
+    description: Via API Gateway (Nginx, TLS 1.3, rate limit 10 r/s burst 20) en VM-1
+
+tags:
+  - name: exports
+
+paths:
+  /exports:
+    post:
+      summary: Solicitar una exportacion
+      description: >
+        Encola un trabajo y responde 202 de inmediato. Con `Idempotency-Key`, la misma clave y
+        el mismo cuerpo (comparado por SHA-256 del JSON canonico) dentro de 24 h devuelven el
+        mismo `job_id` sin encolar otro trabajo; la misma clave con un cuerpo distinto da 422.
+      operationId: createExport
+      tags: [exports]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExportRequest"
+            example:
+              repo: "equipo03/tp-integrador"
+              format: csv
+      responses:
+        "202":
+          description: >
+            Trabajo aceptado. Si es una repeticion con la misma clave, la respuesta trae el
+            estado actual de ese trabajo y la cabecera `Idempotent-Replayed: true`.
+          headers:
+            Idempotent-Replayed:
+              description: Presente con valor `true` cuando la respuesta reutiliza un trabajo existente.
+              schema:
+                type: string
+                enum: ["true"]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportJob"
+              example:
+                job_id: "job-3fa85f64"
+                status: queued
+                repo: "equipo03/tp-integrador"
+                format: csv
+                scope: activity
+                attempts: 0
+                created_at: 1764600000.12
+        "400":
+          description: Formato no soportado o Idempotency-Key con caracteres invalidos
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Idempotency-Key ya usada con un cuerpo distinto (o cuerpo invalido)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdempotencyConflict"
+              example:
+                detail: "Idempotency-Key ya usada con un cuerpo distinto"
+                job_id: "job-3fa85f64"
+        "429":
+          description: Rate limit del gateway (lo devuelve Nginx, no el servicio)
+        "503":
+          description: Cola no disponible (Redis caido)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /exports/{job_id}:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Consultar estado de un trabajo
+      operationId: getExport
+      tags: [exports]
+      responses:
+        "200":
+          description: Estado del trabajo, con el historial de workers que lo tomaron
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportJob"
+              example:
+                job_id: "job-3fa85f64"
+                status: done
+                attempts: 1
+                worker_id: "8c2f1a0b9e3d-a1b2c3"
+                history: [{worker_id: "8c2f1a0b9e3d-a1b2c3", attempt: 1, at: 1764600001.5}]
+                started_at: 1764600001.5
+                finished_at: 1764600004.6
+                download_url: "http://192.168.0.18:9000/exports/job-3fa85f64/....csv?X-Amz-Expires=604800"
+        "404":
+          description: Trabajo inexistente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: Cancelar un trabajo
+      description: >
+        queued (o retry) -> cancelled de inmediato (200). running -> se marca cancel_requested y
+        responde 202; el worker que lo tiene lo detecta en <= 0,5 s, deja de procesar, no deja
+        archivo y lo marca cancelled (limite pedido: 2 s). done o failed -> 409. Cancelar un
+        trabajo ya cancelled es idempotente (200).
+      operationId: cancelExport
+      tags: [exports]
+      responses:
+        "200":
+          description: Trabajo cancelado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancelResult"
+              example: {job_id: "job-3fa85f64", status: cancelled}
+        "202":
+          description: Trabajo en ejecucion, cancelacion en curso
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancelResult"
+              example: {job_id: "job-3fa85f64", status: cancelling}
+        "404":
+          description: Trabajo inexistente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: El trabajo ya termino y no se puede cancelar
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conflict"
+              example: {detail: "el trabajo ya esta en estado done", job_id: "job-3fa85f64", status: done}
+        "503":
+          description: Cola no disponible
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Clave elegida por el cliente, valida 24 h.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_.:-]{1,128}$"
+
+  schemas:
+    ExportRequest:
+      type: object
+      required: [repo, format]
+      properties:
+        repo:
+          type: string
+          description: owner/repo en Gitea
+        format:
+          type: string
+          enum: [csv, pdf]
+          description: pdf se acepta pero el worker lo marca failed (unsupported_format)
+        scope:
+          type: string
+          default: activity
+
+    ExportJob:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id: {type: string}
+        status:
+          type: string
+          enum: [queued, running, retry, done, failed, cancelled]
+        repo: {type: string}
+        format: {type: string}
+        scope: {type: string}
+        attempts: {type: integer, minimum: 0}
+        worker_id:
+          type: string
+          description: Worker que tiene o tuvo el trabajo por ultima vez
+        history:
+          type: array
+          description: Cada vez que un worker tomo el trabajo (mas de una entrada solo si se reclamo)
+          items:
+            type: object
+            properties:
+              worker_id: {type: string}
+              attempt: {type: integer}
+              at: {type: number, description: epoch en segundos (reloj de Redis)}
+        created_at: {type: number}
+        started_at: {type: number}
+        finished_at: {type: number}
+        cancel_requested: {type: boolean}
+        cancelled_at: {type: number}
+        download_url: {type: string, format: uri}
+        object_name: {type: string}
+        error: {type: string}
+
+    CancelResult:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id: {type: string}
+        status:
+          type: string
+          enum: [cancelled, cancelling]
+
+    Conflict:
+      type: object
+      properties:
+        detail: {type: string}
+        job_id: {type: string}
+        status: {type: string}
+
+    IdempotencyConflict:
+      type: object
+      properties:
+        detail: {type: string}
+        job_id: {type: string}
+
+    Error:
+      type: object
+      properties:
+        detail: {type: string}

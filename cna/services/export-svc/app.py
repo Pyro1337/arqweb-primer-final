@@ -129,7 +129,10 @@ def body_hash(req: "ExportRequest") -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-@app.post("/v2/exports", status_code=202)
+@app.post("/v2/exports", status_code=202, responses={
+    400: {"description": "Formato o Idempotency-Key invalidos"},
+    422: {"description": "Idempotency-Key reutilizada con otro cuerpo (o cuerpo invalido)"},
+    503: {"description": "Cola no disponible"}})
 async def create_export(req: ExportRequest,
                         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
     if req.format not in ("csv", "pdf"):
@@ -164,7 +167,7 @@ async def create_export(req: ExportRequest,
     return job
 
 
-@app.get("/v2/exports/{job_id}")
+@app.get("/v2/exports/{job_id}", responses={404: {"description": "Trabajo inexistente"}})
 async def get_export(job_id: str):
     raw = await r.get(f"job:{job_id}")
     if not raw:
@@ -172,7 +175,11 @@ async def get_export(job_id: str):
     return json.loads(raw)
 
 
-@app.delete("/v2/exports/{job_id}")
+@app.delete("/v2/exports/{job_id}", responses={
+    202: {"description": "Trabajo en running: cancelacion pedida, el worker lo marca cancelled"},
+    404: {"description": "Trabajo inexistente"},
+    409: {"description": "El trabajo ya termino (done o failed)"},
+    503: {"description": "Cola no disponible"}})
 async def cancel_export(job_id: str):
     try:
         outcome, raw = await r.eval(CANCEL_JOB, 1, f"job:{job_id}")

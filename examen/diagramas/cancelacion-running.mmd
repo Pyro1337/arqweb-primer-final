@@ -1,0 +1,54 @@
+%% Variante D - Cancelacion de un trabajo en ejecucion (DELETE /v2/exports/{id})
+%% Incluye caminos de error: Redis caido, cancelacion que gana la carrera contra la subida,
+%% y worker que muere con la cancelacion pendiente.
+sequenceDiagram
+    autonumber
+    actor C as Cliente
+    participant G as Gateway Nginx (TLS)
+    participant A as export-svc API
+    participant R as Redis (job + stream)
+    participant W as export-worker (dueno del lease)
+    participant L as Hilo de lease del worker
+    participant M as MinIO
+    participant W2 as otro export-worker
+
+    Note over W,L: El trabajo esta en running. L renueva el lease cada 0,5 s (RENEW_JOB)
+
+    C->>G: DELETE /v2/exports/job-123
+    G->>A: proxy_pass
+    A->>R: EVAL CANCEL_JOB (atomico)
+    alt Redis no responde
+        R--xA: timeout / conexion rechazada
+        A-->>G: 503 {"detail":"export queue unavailable"}
+        G-->>C: 503 (el trabajo sigue como estaba)
+    else status = running
+        R-->>A: cancelling (job.cancel_requested = true)
+        A-->>G: 202 {"status":"cancelling"}
+        G-->>C: 202
+        L->>R: EVAL RENEW_JOB (lease + fencing token)
+        R-->>L: 2 = cancelled (status, finished_at, XACK, duracion)
+        L->>W: cancel.set()
+        W->>W: corta la espera, no arma ni sube el CSV
+        Note over C,R: El cliente consulta GET y ve cancelled a los <= 0,5 s (limite 2 s)
+    end
+
+    opt Error: la cancelacion llega justo despues de subir el archivo
+        W->>M: put_object(job-123/<lease>.csv)
+        W->>R: EVAL FINISH_JOB(done)
+        R-->>W: 2 = cancelled (cancel_requested gana, no se marca done)
+        W->>M: remove_object(job-123/<lease>.csv)
+        Note over W,M: No queda archivo de un trabajo cancelado
+    end
+
+    opt Error: el worker muere con la cancelacion pendiente
+        Note over W: el lease no se renueva mas
+        W2->>R: XAUTOCLAIM (idle >= 15 s) + EVAL BEGIN_JOB
+        R-->>W2: nil (ve cancel_requested: marca cancelled y XACK)
+        Note over W2,R: Nunca queda en running para siempre
+    end
+
+    opt El trabajo ya habia terminado
+        A->>R: EVAL CANCEL_JOB
+        R-->>A: conflict (status done)
+        A-->>C: 409 {"status":"done"}
+    end
