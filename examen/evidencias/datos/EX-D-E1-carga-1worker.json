@@ -1,0 +1,47 @@
+{
+  "label": "carga-1worker",
+  "observer": "arqweb2026@cna-node1",
+  "started_utc": "2026-12-01T17:42:07Z",
+  "workers_al_inicio": 1,
+  "worker_matado": null,
+  "trabajos": 60,
+  "done": 60,
+  "failed": 0,
+  "sin_terminar": 0,
+  "encolado_seg": 4.0,
+  "rate_limit_429_reintentados": 20,
+  "post_5xx_o_timeout_reintentados": 0,
+  "post_reusados_por_idempotency_key": 0,
+  "job_ids_distintos": 60,
+  "duracion_total_seg": 140.1,
+  "trabajos_por_minuto": 25.8,
+  "procesamiento_p50_seg": 2.06,
+  "procesamiento_p95_seg": 3.04,
+  "extremo_a_extremo_p50_seg": 67.02,
+  "extremo_a_extremo_p95_seg": 129.57,
+  "primer_done_seg": 2.1,
+  "completados_por_worker": {
+    "16833844d6f4-b5e1f2": 60
+  },
+  "trabajos_reclamados_tras_caida": [],
+  "tomas_registradas": 60,
+  "finalizaciones_registradas": 60,
+  "duplicados_completados": 0,
+  "docker_stats": {
+    "deploy-export-redis-1": {
+      "cpu_avg_pct": 0.5,
+      "cpu_max_pct": 1.0,
+      "mem_max_mib": 9.5
+    },
+    "deploy-export-svc-1": {
+      "cpu_avg_pct": 6.2,
+      "cpu_max_pct": 36.8,
+      "mem_max_mib": 46.2
+    },
+    "deploy-export-worker-1": {
+      "cpu_avg_pct": 0.8,
+      "cpu_max_pct": 2.2,
+      "mem_max_mib": 38.8
+    }
+  }
+}

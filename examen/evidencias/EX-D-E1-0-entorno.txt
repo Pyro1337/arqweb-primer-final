@@ -1,0 +1,34 @@
+# EX-D-E1 entorno de medicion (2026-12-01T17:41:03Z)
+arqweb2026@cna-node1:~/cna/deploy$ nproc && free -m | head -2 && uptime
+1
+               total        used        free      shared  buff/cache   available
+Mem:            1642         829          61           1         918         813
+ 17:41:03 up 57 min,  1 user,  load average: 7.52, 9.33, 8.68
+arqweb2026@cna-node1:~/cna/deploy$ docker pause deploy-grafana-1 deploy-loki-1 deploy-promtail-1 deploy-jaeger-1 deploy-prometheus-1
+deploy-grafana-1
+deploy-loki-1
+deploy-promtail-1
+deploy-jaeger-1
+deploy-prometheus-1
+(se pausan, no se detienen: el watchdog del TP II reinicia todo contenedor exited)
+arqweb2026@cna-node1:~/cna/deploy$ docker ps --format "{{.Names}} {{.Status}}"
+deploy-audit-db-1 Up 57 minutes (healthy)
+deploy-audit-svc-1 Up 57 minutes (healthy)
+deploy-event-bridge-1 Up 57 minutes (healthy)
+deploy-export-redis-1 Up 57 minutes (healthy)
+deploy-export-svc-1 Up 13 minutes (healthy)
+deploy-export-worker-1 Up 8 minutes
+deploy-export-worker-2 Up 5 minutes
+deploy-export-worker-3 Up 5 minutes
+deploy-grafana-1 Up 27 minutes (Paused)
+deploy-jaeger-1 Up 27 minutes (Paused)
+deploy-loki-1 Up 27 minutes (Paused)
+deploy-media-svc-1 Up 57 minutes (healthy)
+deploy-meilisearch-1 Up 57 minutes (healthy)
+deploy-minio-1 Up 57 minutes (healthy)
+deploy-nats-1 Up 57 minutes (healthy)
+deploy-prometheus-1 Up 27 minutes (Paused)
+deploy-promtail-1 Up 27 minutes (Paused)
+deploy-search-svc-1 Up 57 minutes (healthy)
+arqweb2026@cna-node1:~/cna/deploy$ uptime
+ 17:41:25 up 57 min,  1 user,  load average: 5.57, 8.71, 8.49

@@ -1,0 +1,61 @@
+# EX-D-E1 carga-1worker  (2026-12-01T17:41:58Z)
+arqweb2026@cna-node1:~/cna/deploy$ EXPORT_WORKER_TEST_DELAY=2 docker compose up -d --no-deps --scale export-worker=1 export-worker
+ Container deploy-export-worker-3 Removed 
+ Container deploy-export-worker-2 Removed 
+ Container deploy-export-worker-1 Recreated 
+ Container deploy-export-worker-1 Started 
+arqweb2026@cna-node1:~/cna/deploy$ docker compose ps export-worker --format "{{.Name}} {{.Status}}"
+deploy-export-worker-1 Up 5 seconds
+arqweb2026@cna-node1:~/cna/deploy$ docker compose exec -T export-worker printenv EXPORT_WORKER_TEST_DELAY EXPORT_CLAIM_IDLE_MS
+DELAY=2 CLAIM_IDLE_MS=15000 (default)
+arqweb2026@cna-node1:~/cna/deploy$ python3 ~/examen/rafaga_e1.py --jobs 60 --label carga-1worker --repo admin/demo-cna --out ~/examen/evidencias/carga-1worker.json
+[carga-1worker] workers activos: 1 -> ['deploy-export-worker-1']
+[carga-1worker] 60 trabajos encolados en 4.0s (20 respuestas 429 y 0 5xx/timeouts reintentados, 0 respuestas reusadas por Idempotency-Key)
+{
+  "label": "carga-1worker",
+  "observer": "arqweb2026@cna-node1",
+  "started_utc": "2026-12-01T17:42:07Z",
+  "workers_al_inicio": 1,
+  "worker_matado": null,
+  "trabajos": 60,
+  "done": 60,
+  "failed": 0,
+  "sin_terminar": 0,
+  "encolado_seg": 4.0,
+  "rate_limit_429_reintentados": 20,
+  "post_5xx_o_timeout_reintentados": 0,
+  "post_reusados_por_idempotency_key": 0,
+  "job_ids_distintos": 60,
+  "duracion_total_seg": 140.1,
+  "trabajos_por_minuto": 25.8,
+  "procesamiento_p50_seg": 2.06,
+  "procesamiento_p95_seg": 3.04,
+  "extremo_a_extremo_p50_seg": 67.02,
+  "extremo_a_extremo_p95_seg": 129.57,
+  "primer_done_seg": 2.1,
+  "completados_por_worker": {
+    "16833844d6f4-b5e1f2": 60
+  },
+  "trabajos_reclamados_tras_caida": [],
+  "tomas_registradas": 60,
+  "finalizaciones_registradas": 60,
+  "duplicados_completados": 0,
+  "docker_stats": {
+    "deploy-export-redis-1": {
+      "cpu_avg_pct": 0.5,
+      "cpu_max_pct": 1.0,
+      "mem_max_mib": 9.5
+    },
+    "deploy-export-svc-1": {
+      "cpu_avg_pct": 6.2,
+      "cpu_max_pct": 36.8,
+      "mem_max_mib": 46.2
+    },
+    "deploy-export-worker-1": {
+      "cpu_avg_pct": 0.8,
+      "cpu_max_pct": 2.2,
+      "mem_max_mib": 38.8
+    }
+  }
+}
+exit=0
